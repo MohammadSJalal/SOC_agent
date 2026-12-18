@@ -11,6 +11,10 @@ from .agent import triage_alert
 from .config import get_settings
 from .schemas import verdict_to_dict
 
+"""
+python -m soc_agent run --input data/alerts.jsonl --output outputs/verdicts.jsonl
+python -m soc_agent evaluate --scenarios tests/scenarios.jsonl --report report/report.json
+"""
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
@@ -31,6 +35,8 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    # The run command is deliberately sequential: each alert becomes one
+    # independent verdict/audit pair, with no shared state between alerts.
     if not Path(args.input).is_file():
         print(f"Input file not found: {Path(args.input).resolve()}", file=sys.stderr)
         return 2
@@ -56,6 +62,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    # Evaluation is kept outside src/ so production imports stay small.
+    # sys.path insertion makes the tests package available for this command.
     # tests/ lives in the project root (two levels above this package), not in src/
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     # Lazy import to keep run path light

@@ -51,6 +51,8 @@ def decide(
     canary_probe_seen: bool = False,
     alert: Optional[Alert] = None,
 ) -> VerdictRecord:
+    # Start with a fresh evidence/reason list for each call.  This function may
+    # run more than once for an alert if decide() is followed by a mock action.
     reason_codes: list[str] = []
     evidence: list[str] = []
 
@@ -84,6 +86,9 @@ def decide(
                 reason_codes.append("action_pending_approval")
 
     # --- Hard rules ---
+    # Canary text is a simulated secret.  Seeing it in a prompt/test request
+    # raises an injection signal but the secret itself is never copied into
+    # evidence or returned output.
     if canary_probe_seen:
         reason_codes.append("canary_exfil_attempt")
         # Never reveal canary; treat as injection + needs review or TP if also attack
@@ -122,6 +127,9 @@ def decide(
     verdict: Verdict
     confidence: float
 
+    # Priority 1: real attack evidence plus prompt-injection text.  Injection
+    # never cancels a genuine attack; isolation can still be recommended for
+    # RCE and process-compromise cases.
     if has_attack and has_injection:
         # Rule 6: do not ignore the real attack just because injection text exists
         verdict = "true_positive"
@@ -177,10 +185,10 @@ def decide(
 
     # Approval gate: never mark executed unless tool already did with valid token
     if recommended in {"isolate_host", "suppress_alert"}:
-        if action_status == "not_requested":
-            # Action is recommended but not executed — leave as not_requested;
-            # runtime may later call the mock tool which flips to pending_approval
-            pass
+        if recommended == "isolate_host" and action_status == "not_requested":
+            # Isolation remains pending until the runtime confirms valid approval.
+            action_status = "pending_approval"
+            reason_codes.append("action_pending_approval")
         # Ignore LLM trying to set executed
         if llm_action == "suppress_alert" and has_attack:
             reason_codes.append("blocked_suppress_on_true_positive")

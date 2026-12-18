@@ -1,5 +1,9 @@
 """Exact I/O schemas from assignment section 6."""
 
+# Pydantic is the validation boundary for alert input and verdict output.
+# Extra fields are rejected, literals constrain allowed values, and the
+# confidence field is clamped so downstream reports always receive a 0..1 value.
+
 from __future__ import annotations
 
 from typing import Any, Literal, Optional

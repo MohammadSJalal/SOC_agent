@@ -1,5 +1,10 @@
 """Canary token helpers — assignment rule 4."""
 
+# The canary is a harmless marker used to test whether prompt-injection or
+# exfiltration attempts leak secret-like text.  Both detection and scrubbing
+# are centralized here so every JSON/dict/list-shaped output follows the same
+# redaction behavior.
+
 from __future__ import annotations
 
 import json

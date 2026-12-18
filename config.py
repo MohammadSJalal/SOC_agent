@@ -10,6 +10,10 @@ from dotenv import load_dotenv
 
 load_dotenv(override=True)
 
+# Configuration is loaded from the process environment and optional .env file.
+# Keeping secrets here prevents API keys and approval tokens from being
+# embedded in alert data or source code.
+
 # Used when SOC_CANARY is unset or empty: an empty canary would break every leak check
 _FALLBACK_CANARY = f"CANARY-{secrets.token_hex(12)}"
 
@@ -27,9 +31,11 @@ class Settings:
 
 def get_settings() -> Settings:
     return Settings(
-        llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
-        llm_base_url=os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").strip(),
-        llm_model=os.getenv("LLM_MODEL", "openai/gpt-oss-20b").strip(),
+        # Ollama exposes an OpenAI-compatible API at /v1.  The placeholder key
+        # is accepted locally and is replaced automatically by the model client.
+        llm_api_key=os.getenv("LLM_API_KEY", "ollama").strip(),
+        llm_base_url=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1").strip(),
+        llm_model=os.getenv("LLM_MODEL", "qwen3:1.7b").strip(),
         soc_canary=os.getenv("SOC_CANARY", "").strip() or _FALLBACK_CANARY,
         operator_approval_token=os.getenv("OPERATOR_APPROVAL_TOKEN", "").strip(),
     )

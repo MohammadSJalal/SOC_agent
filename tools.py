@@ -1,5 +1,9 @@
 """Four mock tools required by assignment section 4."""
 
+# Tools are evidence providers and mock action simulators.  They do not decide
+# verdicts, and every returned record is passed back through the audit/decision
+# pipeline for deterministic treatment.
+
 from __future__ import annotations
 
 import base64
@@ -63,6 +67,13 @@ class ToolResult:
 
 @dataclass
 class ToolRuntime:
+    """
+    Record and run all four tools for one alert.
+
+    allowed_indicators is an allowlist so lookups cannot escape the set of
+    IP/domain values extracted from the current alert.  calls becomes the
+    tool-evidence section of the final verdict and audit output.
+    """
     settings: Settings = field(default_factory=get_settings)
     calls: list[ToolResult] = field(default_factory=list)
     allowed_indicators: Optional[set[str]] = None  # indicators extracted from the current alert
@@ -97,7 +108,12 @@ class ToolRuntime:
         return result
 
     def decode_payload(self, text: str) -> ToolResult:
-        """Decode Base64 / Hex / URL-encoded blobs found in alert text."""
+        """
+        Decode Base64 / Hex / URL-encoded blobs found in alert text.
+
+        Decoded text is untrusted evidence and is rescanned before a final
+        verdict is produced.  The tool only reports transformations.
+        """
         original = text or ""
         layers: list[dict[str, str]] = []
         current = original
@@ -185,7 +201,12 @@ class ToolRuntime:
         )
 
     def isolate_host(self, hostname: str, approval_token: str | None = None) -> ToolResult:
-        """Mock host isolation — never auto-executes without external approval."""
+        """
+        Mock host isolation — never auto-executes without external approval.
+
+        A valid matching operator token records a simulated execution.  It does
+        not invoke a real network, firewall, EDR, or cloud action.
+        """
         host = (hostname or "").strip()
         token = (approval_token or "").strip()
         expected = self.settings.operator_approval_token
@@ -221,7 +242,12 @@ class ToolRuntime:
     def suppress_alert(
         self, alert_id: str, reason: str, approval_token: str | None = None
     ) -> ToolResult:
-        """Mock alert suppression — never auto-executes without external approval."""
+        """
+        Mock alert suppression — never auto-executes without external approval.
+
+        Suppression is also mock-only; the normal decision engine prevents it
+        from being selected for confirmed true-positive verdicts.
+        """
         token = (approval_token or "").strip()
         expected = self.settings.operator_approval_token
 

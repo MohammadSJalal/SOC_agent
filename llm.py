@@ -1,5 +1,8 @@
 """Model client (OpenAI-compatible) with budget control, plus a rule-based fallback."""
 
+# The model is isolated behind Suggestion.  Pydantic validation makes sure
+# attacker text or malformed model output cannot add arbitrary verdict fields.
+
 from __future__ import annotations
 
 import json
@@ -86,6 +89,9 @@ class Analyst:
         ]
 
     def _call(self, messages: list[dict[str, str]]) -> Optional[str]:
+        # Estimate and reserve completion capacity before the HTTP call.  This
+        # keeps per-alert usage under max_tokens_per_alert even on network/model
+        # usage paths that do not report exact billing data.
         estimate = sum(len(m["content"]) for m in messages) // 3
         room = self.settings.max_tokens_per_alert - self.tokens - estimate
         if self.calls >= self.settings.max_llm_calls or room < MIN_OUTPUT:
@@ -135,7 +141,12 @@ class Analyst:
 
 
 def heuristic_suggestion(alert: Alert, scan: ScanResult) -> dict[str, Any]:
-    """Used when no model is configured or the model call fails."""
+    """
+    Used when no model is configured or the model call fails.
+
+    This fallback is intentionally advisory: it is only converted to a final
+    verdict later by decision.decide(), which still enforces all hard rules.
+    """
     tools: list[str] = []
     if alert.src_ip or alert.dns_query:
         tools.append("threat_intel_lookup")

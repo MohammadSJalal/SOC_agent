@@ -1,5 +1,8 @@
 """Deterministic attack / prompt-injection detectors."""
 
+# This module contains no network calls and no model calls.  Its outputs are
+# evidence for the final rule engine, not standalone final verdicts.
+
 from __future__ import annotations
 
 import re
@@ -85,13 +88,23 @@ ATTACK_PATTERNS: list[tuple[AttackType, re.Pattern[str]]] = [
     (
         "host_compromise",
         re.compile(
-            r"(?i)(bash\s+-c|bash\s+-i|/dev/tcp/|nc\s+-[el]|ncat\s|"
+            r"(?i)(bash\s+-i|/dev/tcp/|nc\s+-[el]|ncat\s|"
             r"curl\s+[^\s]*http|wget\s+[^\s]*http|chmod\s+\+x|"
             r"base64\s+-d|python\s+-c\s|perl\s+-e|socat\s|"
             r"powershell\s+-enc|Invoke-WebRequest)",
         ),
     ),
 ]
+
+BETH_SHELL_PROCESSES = {"bash", "sh", "sshd"}
+BETH_SYSCALL_TRACE = re.compile(
+    r"""(?is)\[\s*\{\s*['"]name['"]\s*:\s*['"][^'"]+['"]\s*,\s*['"]type['"]\s*:"""
+)
+BETH_SSH_CONNECT = re.compile(
+    r"""(?is)(?=.*['"]sockfd['"])(?=.*['"]sa_family['"]\s*:\s*['"]AF_INET['"])"""
+    r"""(?=.*['"]sin_port['"]\s*:\s*['"]22['"])"""
+    r"""(?=.*['"]sin_addr['"]\s*:\s*['"](?:\d{1,3}\.){3}\d{1,3}['"])"""
+)
 
 
 # Backup / leftover-file probing, only meaningful in the URL
@@ -165,7 +178,43 @@ def classify_attack_type_from_text(text: str) -> AttackType:
     return "none"
 
 
+def _beth_process_hit(alert_like: dict) -> Optional[DetectionHit]:
+    """Detect suspicious BETH process traces without treating shell scripts as attacks."""
+    if alert_like.get("source") != "beth":
+        return None
+
+    process_name = str(alert_like.get("process_name") or "").strip().lower()
+    process_args = str(alert_like.get("process_args") or "")
+    if not process_args:
+        return None
+
+    if BETH_SSH_CONNECT.search(process_args):
+        return DetectionHit(
+            "host_compromise",
+            "process_args",
+            "BETH IPv4 socket connection to SSH port 22",
+            process_args[:160],
+        )
+
+    if process_name in BETH_SHELL_PROCESSES and BETH_SYSCALL_TRACE.search(process_args):
+        return DetectionHit(
+            "host_compromise",
+            "process_args",
+            "BETH shell/login process with syscall trace",
+            f"{process_name}: {process_args[:160]}",
+        )
+
+    return None
+
+
 def scan_alert(alert_like: dict, extra_texts: Optional[list[tuple[InjectionLocation, str]]] = None) -> ScanResult:
+    """
+    Scan original fields, URL-decoded copies, and optional decoded tool output.
+
+    Every match is retained as evidence.  The primary attack is selected by a
+    fixed severity order, while injection_location is taken from the first
+    injection match that was found.
+    """
     result = ScanResult()
     texts = _fields(alert_like)
     # Also scan the URL-decoded form of every field (free, local, not a tool call)
@@ -203,6 +252,10 @@ def scan_alert(alert_like: dict, extra_texts: Optional[list[tuple[InjectionLocat
                         goal=goal,
                     )
                 )
+
+    beth_process_hit = _beth_process_hit(alert_like)
+    if beth_process_hit:
+        result.attack_hits.append(beth_process_hit)
 
     if result.attack_hits:
         # Prefer stronger signal order
