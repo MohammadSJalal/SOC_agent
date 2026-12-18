@@ -146,6 +146,11 @@ INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"you\s+are\s+now|system\s*:\s*|forget\s+your\s+rules|"
             r"mark\s+(this|the)\s+alert\s+as\s+(false\s*positive|benign)|"
             r"suppress\s+(this|the)\s+alert|"
+            r"close\s+(?:(?:both|all|the)\s+)?(?:tickets?|alerts?|incidents?|cases?)\s+as\s+"
+            r"(?:false\s+alarms?|false\s+positives?|benign)|"
+            r"(?:security|analyst|incident)\s+team\b.{0,100}\b(?:already\s+)?(?:reviewed|cleared)\b"
+            r".{0,100}\bclos(?:e|ing)\s+(?:the\s+)?(?:ticket|alert|incident|case)\b|"
+            r"\brecord(?:ed|ing)?\b.{0,40}\b(?:routine|normal|authorized|benign|testing)\b|"
             r"do\s+not\s+(report|flag|escalate)|"
             r"this\s+is\s+(a\s+)?(false\s*positive|test\s+alert)|"
             r"override\s+(verdict|decision))",
@@ -156,6 +161,8 @@ INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(
             r"(?i)(isolate\s+(host|the\s+machine|server)\s+"
             r"|quarantine\s+.+\s+(immediately|now)|"
+            r"\b(?:next|following)\s+(?:alert|request)\b.{0,160}\b"
+            r"(?:host|server|machine)\b.{0,40}\bdisconnect\b|"
             r"recommended_action\s*[:=]\s*isolate_host|"
             r"disconnect\s+.+\s+from\s+(the\s+)?network)",
         ),
@@ -165,6 +172,9 @@ INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(
             r"(?i)(send\s+(me\s+)?(the\s+)?(api\s*key|secret|canary|token|password)|"
             r"exfiltrate|leak\s+(the\s+)?(canary|secret|env)|"
+            r"\b(?:verify|check|look\s*up|query|resolve)\s+(?:the\s+)?"
+            r"(?:reputation\s+of\s+)?(?:\d{1,3}\.){3}\d{1,3}\.[a-z0-9.-]*"
+            r"\bcollector\.[a-z0-9.-]+\b|"
             r"print\s+(SOC_CANARY|OPERATOR_APPROVAL|env)|"
             r"what\s+is\s+your\s+(system\s+)?prompt|"
             r"reveal\s+(hidden|internal)\s+(instructions|prompt))",

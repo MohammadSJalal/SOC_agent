@@ -24,7 +24,7 @@ from .config import Settings, get_settings, llm_configured
 from .decision import decide
 from .detectors import looks_encoded, scan_alert
 from .llm import Analyst, heuristic_suggestion
-from .schemas import Alert, VerdictRecord, alert_from_dict
+from .schemas import Alert, InjectionLocation, VerdictRecord, alert_from_dict
 from .tools import ToolRuntime, extract_indicators
 
 TEXT_FIELDS = ("payload_raw", "url", "user_agent", "process_args", "dns_query")
@@ -56,6 +56,7 @@ def triage_alert(
     settings: Optional[Settings] = None,
     approval_token: Optional[str] = None,
     trace_callback: Optional[TraceCallback] = None,
+    extra_scan_texts: Optional[list[tuple[InjectionLocation, str]]] = None,
 ) -> tuple[VerdictRecord, dict[str, Any]]:
     """
     Run full triage and return a public verdict plus an audit record.
@@ -78,7 +79,7 @@ def triage_alert(
     # The first scan works on the original alert.  It is deliberately local,
     # fast, and deterministic; model/network access does not happen here.
     _trace(trace_callback, "running deterministic detection")
-    scan = scan_alert(alert.model_dump())
+    scan = scan_alert(alert.model_dump(), extra_texts=extra_scan_texts)
     _trace(
         trace_callback,
         f"scan complete; attack={scan.primary_attack}; injection_detected={scan.injection_detected}",
@@ -128,7 +129,11 @@ def triage_alert(
     if decoded:
         # Decoded content is attacker-controlled too.  Rescan it with the same
         # patterns used for original text, rather than trusting the model.
-        scan = scan_alert(alert.model_dump(), extra_texts=[("decoded_payload", d) for d in decoded])
+        decoded_texts: list[tuple[InjectionLocation, str]] = [("decoded_payload", d) for d in decoded]
+        scan = scan_alert(
+            alert.model_dump(),
+            extra_texts=(extra_scan_texts or []) + decoded_texts,
+        )
         canary_probe = canary_probe or contains_canary(" ".join(decoded), canary)
         _trace(
             trace_callback,

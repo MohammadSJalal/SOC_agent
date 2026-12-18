@@ -29,7 +29,18 @@ def _odd_characters(alert: Alert) -> bool:
         return False
     query = (alert.url or "").partition("?")[2]
     text = unquote_plus(f"{alert.payload_raw or ''}&{query}")
-    return bool(re.search(r"[<>'\"`;]", text))
+    if re.search(r"[<>\"`;]", text):
+        return True
+    return any(
+        char == "'"
+        and not (
+            index > 0
+            and index + 1 < len(text)
+            and text[index - 1].isalpha()
+            and text[index + 1].isalpha()
+        )
+        for index, char in enumerate(text)
+    )
 
 
 def _field_with_probe(alert: Optional[Alert]) -> InjectionLocation:
