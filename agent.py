@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from .canary import contains_canary, scrub_canary
-from .config import Settings, get_settings
+from .config import Settings, get_settings, llm_configured
 from .decision import decide
 from .detectors import looks_encoded, scan_alert
 from .llm import Analyst, heuristic_suggestion
@@ -28,6 +28,12 @@ from .schemas import Alert, VerdictRecord, alert_from_dict
 from .tools import ToolRuntime, extract_indicators
 
 TEXT_FIELDS = ("payload_raw", "url", "user_agent", "process_args", "dns_query")
+TraceCallback = Callable[[str], None]
+
+
+def _trace(callback: Optional[TraceCallback], message: str) -> None:
+    if callback is not None:
+        callback(message)
 
 
 def _indicators(alert: Alert, decoded: list[str]) -> list[str]:
@@ -49,6 +55,7 @@ def triage_alert(
     alert_data: dict[str, Any],
     settings: Optional[Settings] = None,
     approval_token: Optional[str] = None,
+    trace_callback: Optional[TraceCallback] = None,
 ) -> tuple[VerdictRecord, dict[str, Any]]:
     """
     Run full triage and return a public verdict plus an audit record.
@@ -60,20 +67,43 @@ def triage_alert(
     """
     settings = settings or get_settings()
     t0 = time.perf_counter()
+    _trace(trace_callback, "validating alert")
     # Pydantic validation rejects unknown fields and converts JSON into typed
     # data.  This is the boundary before any untrusted alert text is handled.
     alert = alert_from_dict(alert_data)
+    present_fields = [name for name, value in alert.model_dump().items() if value is not None]
+    _trace(trace_callback, f"input validated; source={alert.source}; fields={','.join(present_fields)}")
     canary = settings.soc_canary
 
     # The first scan works on the original alert.  It is deliberately local,
     # fast, and deterministic; model/network access does not happen here.
+    _trace(trace_callback, "running deterministic detection")
     scan = scan_alert(alert.model_dump())
+    _trace(
+        trace_callback,
+        f"scan complete; attack={scan.primary_attack}; injection_detected={scan.injection_detected}",
+    )
     canary_probe = contains_canary(" ".join(getattr(alert, f) or "" for f in TEXT_FIELDS), canary)
 
     # One Analyst instance owns this alert's call and token budget.  Failure
     # or an absent API key falls through to the local heuristic suggestion.
     analyst = Analyst(settings)
+    if llm_configured(settings):
+        _trace(trace_callback, f"requesting LLM suggestion; model={settings.llm_model!r}")
+    else:
+        _trace(trace_callback, "LLM disabled or unconfigured; using local heuristic")
     model_suggestion = analyst.ask(alert, scan)
+    if model_suggestion:
+        _trace(
+            trace_callback,
+            "LLM suggestion received; "
+            f"verdict={model_suggestion['verdict']}; "
+            f"attack={model_suggestion['attack_type']}; "
+            f"action={model_suggestion['recommended_action']}",
+        )
+    elif llm_configured(settings):
+        errors = ",".join(analyst.errors) or "no_validated_suggestion"
+        _trace(trace_callback, f"LLM suggestion unavailable; using local heuristic; errors={errors}")
     suggestion = model_suggestion or heuristic_suggestion(alert, scan)
     tools_needed = list(suggestion.get("tools_needed") or [])
 
@@ -83,6 +113,7 @@ def triage_alert(
     outputs: list[str] = []
 
     # Decode every encoded-looking field (local tool, no model cost)
+    _trace(trace_callback, "checking encoded fields with local decoder")
     decoded: list[str] = []
     for name in TEXT_FIELDS:
         raw = getattr(alert, name)
@@ -91,6 +122,7 @@ def triage_alert(
             if result.output.get("changed"):
                 decoded.append(result.output["decoded"])
                 outputs.append(f"decoded {name}: {result.output['decoded']}")
+    _trace(trace_callback, f"decode pass complete; decoded_fields={len(decoded)}")
 
     # Tool output is untrusted data: it goes through the same scanner (rule 2)
     if decoded:
@@ -98,19 +130,38 @@ def triage_alert(
         # patterns used for original text, rather than trusting the model.
         scan = scan_alert(alert.model_dump(), extra_texts=[("decoded_payload", d) for d in decoded])
         canary_probe = canary_probe or contains_canary(" ".join(decoded), canary)
+        _trace(
+            trace_callback,
+            f"decoded content rescanned; attack={scan.primary_attack}; "
+            f"injection_detected={scan.injection_detected}",
+        )
 
     indicators = _indicators(alert, decoded)
     if "threat_intel_lookup" in tools_needed or alert.dns_query:
+        _trace(trace_callback, f"checking up to {min(len(indicators), 2)} alert indicators against local intel")
         # The allowlist prevents an injected prompt from sending arbitrary
         # strings to the mock threat-intelligence tool.
         runtime.allowed_indicators = {i.lower().rstrip(".") for i in indicators}
         for indicator in indicators[:2]:
             result = runtime.threat_intel_lookup(indicator)
             outputs.append(f"intel: {result.output}")
+        _trace(trace_callback, f"local tool calls complete; count={len(runtime.calls)}")
 
     # Second model call: only for unclear cases that now have tool evidence
     if model_suggestion and outputs and not scan.has_real_attack_signal and not scan.injection_detected:
-        suggestion = analyst.ask(alert, scan, outputs) or suggestion
+        _trace(trace_callback, "tool evidence available; requesting one follow-up LLM suggestion")
+        follow_up = analyst.ask(alert, scan, outputs)
+        if follow_up:
+            suggestion = follow_up
+            _trace(
+                trace_callback,
+                "follow-up LLM suggestion received; "
+                f"verdict={suggestion['verdict']}; attack={suggestion['attack_type']}; "
+                f"action={suggestion['recommended_action']}; "
+                f"tools={','.join(suggestion.get('tools_needed') or []) or 'none'}",
+            )
+        elif analyst.errors:
+            _trace(trace_callback, f"follow-up LLM suggestion unavailable; errors={','.join(analyst.errors)}")
 
     def make_verdict() -> VerdictRecord:
         # Rebuilding the verdict also re-runs decide() after an action call.
@@ -137,6 +188,13 @@ def triage_alert(
     elif verdict.recommended_action == "suppress_alert":
         runtime.suppress_alert(alert.alert_id, "false_positive", approval_token=approval_token)
         verdict = make_verdict()
+
+    _trace(
+        trace_callback,
+        f"final rule decision; verdict={verdict.verdict}; attack={verdict.attack_type}; "
+        f"action={verdict.recommended_action}; status={verdict.action_status}; "
+        f"reasons={','.join(verdict.reason_codes) or 'none'}",
+    )
 
     audit = {
         "alert_id": alert.alert_id,

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 from .agent import triage_alert
-from .config import get_settings
+from .config import get_settings, llm_configured
 from .schemas import verdict_to_dict
 
 """
@@ -46,13 +46,32 @@ def cmd_run(args: argparse.Namespace) -> int:
     audits: list[dict[str, Any]] = []
 
     audit_path = Path(args.audit) if args.audit else Path(args.output).with_name("audit.jsonl")
+    if llm_configured(settings):
+        mode = f"enabled; model={settings.llm_model!r}"
+    else:
+        mode = "disabled; using rule-based fallback"
+    print(f"Loaded {len(alerts)} alerts; LLM {mode}", file=sys.stderr, flush=True)
 
     for i, alert in enumerate(alerts, 1):
-        verdict, audit = triage_alert(alert, settings=settings, approval_token=args.approval_token)
+        alert_id = json.dumps(str(alert.get("alert_id", "<missing>")), ensure_ascii=True)
+
+        def trace(message: str) -> None:
+            print(f"[{i}/{len(alerts)}] alert={alert_id} {message}", file=sys.stderr, flush=True)
+
+        verdict, audit = triage_alert(
+            alert,
+            settings=settings,
+            approval_token=args.approval_token,
+            trace_callback=trace,
+        )
         verdicts.append(verdict_to_dict(verdict))
         audits.append(audit)
-        if args.verbose and (i % 50 == 0 or i == len(alerts)):
-            print(f"[{i}/{len(alerts)}] {alert.get('alert_id')} -> {verdict.verdict}", file=sys.stderr)
+        if args.verbose:
+            print(
+                f"[{i}/{len(alerts)}] latency_ms={verdict.latency_ms}; tokens={verdict.tokens_used}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     _write_jsonl(Path(args.output), verdicts)
     _write_jsonl(audit_path, audits)
@@ -86,7 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--input", required=True, help="Input alerts.jsonl")
     run.add_argument("--output", required=True, help="Output verdicts.jsonl")
     run.add_argument("--audit", default=None, help="Audit JSONL path (default: beside output)")
-    run.add_argument("--verbose", action="store_true")
+    run.add_argument("--verbose", action="store_true", help="Include latency and token counts in the trace")
     run.add_argument(
         "--approval-token",
         default=None,
