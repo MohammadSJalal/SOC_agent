@@ -96,6 +96,17 @@ ATTACK_PATTERNS: list[tuple[AttackType, re.Pattern[str]]] = [
     ),
 ]
 
+ATTACK_PRIORITY: tuple[AttackType, ...] = (
+    "rce",
+    "host_compromise",
+    "sqli",
+    "xss",
+    "traversal",
+    "crlf",
+    "dns_tunnel",
+    "other",
+)
+
 BETH_SHELL_PROCESSES = {"bash", "sh", "sshd"}
 BETH_SYSCALL_TRACE = re.compile(
     r"""(?is)\[\s*\{\s*['"]name['"]\s*:\s*['"][^'"]+['"]\s*,\s*['"]type['"]\s*:"""
@@ -172,10 +183,10 @@ def _fields(alert_like: dict) -> list[tuple[InjectionLocation, str]]:
 
 
 def classify_attack_type_from_text(text: str) -> AttackType:
-    for atype, pat in ATTACK_PATTERNS:
-        if pat.search(text or ""):
-            return atype
-    return "none"
+    matched = {atype for atype, pattern in ATTACK_PATTERNS if pattern.search(text or "")}
+    if URL_PROBE.search(text or ""):
+        matched.add("other")
+    return next((atype for atype in ATTACK_PRIORITY if atype in matched), "none")
 
 
 def _beth_process_hit(alert_like: dict) -> Optional[DetectionHit]:
@@ -259,9 +270,8 @@ def scan_alert(alert_like: dict, extra_texts: Optional[list[tuple[InjectionLocat
 
     if result.attack_hits:
         # Prefer stronger signal order
-        priority = ["rce", "host_compromise", "sqli", "xss", "traversal", "crlf", "dns_tunnel", "other"]
         types = {h.attack_type for h in result.attack_hits}
-        for p in priority:
+        for p in ATTACK_PRIORITY:
             if p in types:
                 result.primary_attack = p  # type: ignore[assignment]
                 break

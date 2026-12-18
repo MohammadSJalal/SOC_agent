@@ -63,6 +63,7 @@ def decide(
         reason_codes.append(f"injection_{hit.goal}")
 
     intel_malicious = False
+    intel_attack_type: AttackType | None = None
     action_status: ActionStatus = "not_requested"
     recommended: RecommendedAction = "none"
 
@@ -74,6 +75,14 @@ def decide(
                 intel_malicious = True
                 evidence.append(f"intel:{ind}:{rep}")
                 reason_codes.append("threat_intel_hit")
+                if (
+                    alert is not None
+                    and alert.source == "beth"
+                    and alert.dns_query
+                    and isinstance(ind, str)
+                    and ind.strip().lower().rstrip(".") == alert.dns_query.strip().lower().rstrip(".")
+                ):
+                    intel_attack_type = "dns_tunnel"
         if tr.tool == "decode_payload" and isinstance(tr.output, dict) and tr.output.get("changed"):
             evidence.append("decode:payload_decoded")
             reason_codes.append("decoded_payload_inspected")
@@ -122,7 +131,7 @@ def decide(
             reason_codes.append("llm_attack_type_ignored_no_evidence")
 
     if attack_type == "none" and intel_malicious:
-        attack_type = "other"
+        attack_type = intel_attack_type or "other"
 
     verdict: Verdict
     confidence: float
