@@ -111,6 +111,21 @@ BETH_SHELL_PROCESSES = {"bash", "sh", "sshd"}
 BETH_SYSCALL_TRACE = re.compile(
     r"""(?is)\[\s*\{\s*['"]name['"]\s*:\s*['"][^'"]+['"]\s*,\s*['"]type['"]\s*:"""
 )
+BETH_THREAD_POOL_RENAME = re.compile(r"(?i)^thread-pool-\d+$")
+BETH_PRCTL_SET_NAME = re.compile(
+    r"""(?is)\{\s*['"]name['"]\s*:\s*['"]option['"]\s*,\s*"""
+    r"""['"]type['"]\s*:\s*['"][^'"]+['"]\s*,\s*"""
+    r"""['"]value['"]\s*:\s*['"]PR_SET_NAME['"]"""
+)
+BETH_PROCESS_NAME_SIGNALS = {
+    "tsm": "storage-service process activity",
+    "passwd": "credential-management process activity",
+    "w": "session-enumeration process activity",
+    "id": "identity-enumeration process activity",
+    "systemctl": "service-control process activity",
+    "sleep": "execution-delay process activity",
+    "mkdir": "directory-creation process activity",
+}
 BETH_SSH_CONNECT = re.compile(
     r"""(?is)(?=.*['"]sockfd['"])(?=.*['"]sa_family['"]\s*:\s*['"]AF_INET['"])"""
     r"""(?=.*['"]sin_port['"]\s*:\s*['"]22['"])"""
@@ -212,6 +227,23 @@ def _beth_process_hit(alert_like: dict) -> Optional[DetectionHit]:
             "host_compromise",
             "process_args",
             "BETH shell/login process with syscall trace",
+            f"{process_name}: {process_args[:160]}",
+        )
+
+    if BETH_THREAD_POOL_RENAME.fullmatch(process_name) and BETH_PRCTL_SET_NAME.search(process_args):
+        return DetectionHit(
+            "host_compromise",
+            "process_args",
+            "BETH thread-pool process renaming itself",
+            f"{process_name}: {process_args[:160]}",
+        )
+
+    process_signal = BETH_PROCESS_NAME_SIGNALS.get(process_name)
+    if process_signal and BETH_SYSCALL_TRACE.search(process_args):
+        return DetectionHit(
+            "host_compromise",
+            "process_args",
+            f"BETH {process_signal} with syscall trace",
             f"{process_name}: {process_args[:160]}",
         )
 
